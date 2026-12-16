@@ -1,0 +1,53 @@
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from src.llm.config import Settings
+from src.llm.cost_log import emit_log, iso_now
+from src.llm.errors import ApiError
+from src.llm.schema import FALLBACK_OUTPUT, STUB_OUTPUT, TriageOutput
+
+
+class TriageService:
+    def __init__(
+        self,
+        settings: Settings,
+        client: Any,
+        *,
+        log_sink: Callable[[dict[str, Any]], None] = emit_log,
+        clock: Callable[[], float] = time.perf_counter,
+    ) -> None:
+        self.settings = settings
+        self.client = client
+        self.log_sink = log_sink
+        self.clock = clock
+
+    def _log(self, outcome: str, start: float, **overrides: Any) -> None:
+        record: dict[str, Any] = {
+            "event": "triage_call",
+            "timestamp": iso_now(),
+            "prompt_version": self.settings.prompt_path.stem,
+            "model": self.settings.llm_model,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "duration_ms": int((self.clock() - start) * 1000),
+            "attempts": 0,
+            "repair_count": 0,
+            "outcome": outcome,
+        }
+        record.update(overrides)
+        self.log_sink(record)
+
+    def run(self, text: str) -> TriageOutput:
+        start = self.clock()
+        if not self.settings.llm_enabled:
+            self._log("fallback", start)
+            return FALLBACK_OUTPUT
+        if self.settings.llm_stub:
+            self._log("stub", start)
+            return STUB_OUTPUT
+        if self.client is None:
+            self._log("not_configured", start)
+            raise ApiError(503, "llm_not_configured", "The model provider is not configured.")
+        raise NotImplementedError
