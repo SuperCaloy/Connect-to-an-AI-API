@@ -8,10 +8,27 @@ from pydantic import ValidationError
 
 from src.llm.config import Settings
 from src.llm.cost_log import emit_log, iso_now
-from src.llm.errors import ApiError, OutputParseError, PromptLoadError, TriageValidationError
+from src.llm.errors import (
+    ApiError,
+    LLMAuthError,
+    LLMError,
+    LLMRequestRejectedError,
+    LLMTimeoutError,
+    LLMUpstreamError,
+    OutputParseError,
+    PromptLoadError,
+    TriageValidationError,
+)
 from src.llm.parse import format_schema_error, parse_and_validate
 from src.llm.prompt import build_messages, build_repair_messages, load_prompt
 from src.llm.schema import FALLBACK_OUTPUT, STUB_OUTPUT, TriageOutput
+
+_LLM_OUTCOMES: tuple[tuple[type[LLMError], str], ...] = (
+    (LLMTimeoutError, "timeout"),
+    (LLMAuthError, "auth_error"),
+    (LLMRequestRejectedError, "request_rejected"),
+    (LLMUpstreamError, "upstream_error"),
+)
 
 
 class TriageService:
@@ -43,6 +60,33 @@ class TriageService:
         }
         record.update(overrides)
         self.log_sink(record)
+
+    def _log_llm_error(
+        self,
+        start: float,
+        exc: LLMError,
+        *,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        attempts: int,
+        repair_count: int,
+    ) -> None:
+        outcome = "upstream_error"
+        for error_type, name in _LLM_OUTCOMES:
+            if isinstance(exc, error_type):
+                outcome = name
+                break
+        total_attempts = attempts + int(getattr(exc, "attempts", 0) or 0)
+        self._log(
+            outcome,
+            start,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            attempts=total_attempts,
+            repair_count=repair_count,
+        )
 
     def _quarantine(
         self,
@@ -80,22 +124,53 @@ class TriageService:
             self._log("not_configured", start)
             raise ApiError(503, "llm_not_configured", "The model provider is not configured.")
 
-        first = self.client.complete(build_messages(prompt, text))
-        input_tokens = first.input_tokens
-        output_tokens = first.output_tokens
-        attempts = first.attempts
+        input_tokens = 0
+        output_tokens = 0
+        attempts = 0
+        model = self.settings.llm_model
+        repair_count = 0
+
+        try:
+            first = self.client.complete(build_messages(prompt, text))
+        except LLMError as exc:
+            self._log_llm_error(
+                start,
+                exc,
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                attempts=attempts,
+                repair_count=repair_count,
+            )
+            raise
+        input_tokens += first.input_tokens
+        output_tokens += first.output_tokens
+        attempts += first.attempts
         model = first.model
 
         try:
             output = parse_and_validate(first.text)
         except (OutputParseError, ValidationError) as exc:
+            repair_count = 1
             repair_messages = build_repair_messages(
                 prompt,
                 text,
                 first.text,
                 format_schema_error(exc),
             )
-            second = self.client.complete(repair_messages)
+            try:
+                second = self.client.complete(repair_messages)
+            except LLMError as repair_exc:
+                self._log_llm_error(
+                    start,
+                    repair_exc,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    attempts=attempts,
+                    repair_count=repair_count,
+                )
+                raise
             input_tokens += second.input_tokens
             output_tokens += second.output_tokens
             attempts += second.attempts
@@ -116,7 +191,7 @@ class TriageService:
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,
                     attempts=attempts,
-                    repair_count=1,
+                    repair_count=repair_count,
                 )
                 raise TriageValidationError("The model could not produce a valid triage result.") from second_exc
             self._log(
@@ -126,7 +201,7 @@ class TriageService:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 attempts=attempts,
-                repair_count=1,
+                repair_count=repair_count,
             )
             return output
 
@@ -137,5 +212,6 @@ class TriageService:
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             attempts=attempts,
+            repair_count=repair_count,
         )
         return output

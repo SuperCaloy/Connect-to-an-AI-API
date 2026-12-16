@@ -9,7 +9,15 @@ from fastapi.responses import JSONResponse
 from src.llm.client import LLMClient
 from src.llm.config import Settings, load_settings
 from src.llm.cost_log import emit_log
-from src.llm.errors import ApiError, LLMConfigError, TriageValidationError
+from src.llm.errors import (
+    ApiError,
+    LLMAuthError,
+    LLMConfigError,
+    LLMRequestRejectedError,
+    LLMTimeoutError,
+    LLMUpstreamError,
+    TriageValidationError,
+)
 from src.routes.triage import router as triage_router
 
 
@@ -69,6 +77,34 @@ def create_app(
                 "error": "invalid_model_output",
                 "message": "The model could not produce a valid triage result.",
             },
+        )
+
+    @app.exception_handler(LLMTimeoutError)
+    async def handle_llm_timeout(request: Request, exc: LLMTimeoutError) -> JSONResponse:
+        return JSONResponse(
+            status_code=504,
+            content={"error": "llm_timeout", "message": "The model provider timed out."},
+        )
+
+    @app.exception_handler(LLMAuthError)
+    async def handle_llm_auth(request: Request, exc: LLMAuthError) -> JSONResponse:
+        return JSONResponse(
+            status_code=502,
+            content={"error": "llm_auth_failed", "message": "The model provider rejected the API key."},
+        )
+
+    @app.exception_handler(LLMRequestRejectedError)
+    async def handle_llm_request_rejected(request: Request, exc: LLMRequestRejectedError) -> JSONResponse:
+        return JSONResponse(
+            status_code=502,
+            content={"error": "llm_request_rejected", "message": "The model provider rejected the request."},
+        )
+
+    @app.exception_handler(LLMUpstreamError)
+    async def handle_llm_upstream(request: Request, exc: LLMUpstreamError) -> JSONResponse:
+        return JSONResponse(
+            status_code=502,
+            content={"error": "llm_unavailable", "message": "The model provider is temporarily unavailable."},
         )
 
     @app.exception_handler(Exception)
