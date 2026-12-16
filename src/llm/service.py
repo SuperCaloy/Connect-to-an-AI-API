@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import time
 from typing import Any, Callable
 
@@ -7,8 +8,9 @@ from pydantic import ValidationError
 
 from src.llm.config import Settings
 from src.llm.cost_log import emit_log, iso_now
-from src.llm.errors import ApiError, PromptLoadError, TriageValidationError
-from src.llm.prompt import build_messages, load_prompt
+from src.llm.errors import ApiError, OutputParseError, PromptLoadError, TriageValidationError
+from src.llm.parse import format_schema_error, parse_and_validate
+from src.llm.prompt import build_messages, build_repair_messages, load_prompt
 from src.llm.schema import FALLBACK_OUTPUT, STUB_OUTPUT, TriageOutput
 
 
@@ -42,6 +44,25 @@ class TriageService:
         record.update(overrides)
         self.log_sink(record)
 
+    def _quarantine(
+        self,
+        prompt_version: str,
+        text: str,
+        error: str,
+        raw_outputs: list[str],
+    ) -> None:
+        path = self.settings.quarantine_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "timestamp": iso_now(),
+            "prompt_version": prompt_version,
+            "input": text,
+            "error": error,
+            "raw_outputs": raw_outputs,
+        }
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
     def run(self, text: str) -> TriageOutput:
         start = self.clock()
         if not self.settings.llm_enabled:
@@ -58,17 +79,63 @@ class TriageService:
         if self.client is None:
             self._log("not_configured", start)
             raise ApiError(503, "llm_not_configured", "The model provider is not configured.")
+
         first = self.client.complete(build_messages(prompt, text))
+        input_tokens = first.input_tokens
+        output_tokens = first.output_tokens
+        attempts = first.attempts
+        model = first.model
+
         try:
-            output = TriageOutput.model_validate_json(first.text)
-        except ValidationError as exc:
-            raise TriageValidationError("The model could not produce a valid triage result.") from exc
+            output = parse_and_validate(first.text)
+        except (OutputParseError, ValidationError) as exc:
+            repair_messages = build_repair_messages(
+                prompt,
+                text,
+                first.text,
+                format_schema_error(exc),
+            )
+            second = self.client.complete(repair_messages)
+            input_tokens += second.input_tokens
+            output_tokens += second.output_tokens
+            attempts += second.attempts
+            model = second.model
+            try:
+                output = parse_and_validate(second.text)
+            except (OutputParseError, ValidationError) as second_exc:
+                self._quarantine(
+                    prompt.version,
+                    text,
+                    format_schema_error(second_exc),
+                    [first.text, second.text],
+                )
+                self._log(
+                    "quarantined",
+                    start,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    attempts=attempts,
+                    repair_count=1,
+                )
+                raise TriageValidationError("The model could not produce a valid triage result.") from second_exc
+            self._log(
+                "repaired",
+                start,
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                attempts=attempts,
+                repair_count=1,
+            )
+            return output
+
         self._log(
             "ok",
             start,
-            model=first.model,
-            input_tokens=first.input_tokens,
-            output_tokens=first.output_tokens,
-            attempts=first.attempts,
+            model=model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            attempts=attempts,
         )
         return output

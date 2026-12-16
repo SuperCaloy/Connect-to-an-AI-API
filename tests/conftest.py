@@ -35,7 +35,6 @@ class FakeLLMClient:
 
 def completion(
     text: str = "{}",
-    *,
     prompt_tokens: int = 100,
     completion_tokens: int = 30,
     attempts: int = 1,

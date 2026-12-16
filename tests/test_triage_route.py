@@ -39,3 +39,15 @@ def test_kill_switch_beats_stub(tmp_path):
     http, spy = make_http(tmp_path, llm_enabled=False)
     r = http.post("/triage", json={"text": "hello"})
     assert r.status_code == 200 and r.json() == FALLBACK and spy.calls == []
+
+def test_two_invalid_replies_return_422_without_raw_model_text(tmp_path):
+    from tests.conftest import completion
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts" / "triage-v1.md").write_text("PROMPT", encoding="utf-8")
+    fake = FakeLLMClient([completion("BANANA one"), completion("BANANA two")])
+    settings = make_settings(tmp_path, llm_stub=False)
+    http = TestClient(create_app(settings, client=fake, log_sink=lambda record: None))
+    r = http.post("/triage", json={"text": "hello"})
+    assert r.status_code == 422
+    assert r.json() == {"error": "invalid_model_output", "message": "The model could not produce a valid triage result."}
+    assert "BANANA" not in r.text
