@@ -6,9 +6,10 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from src.llm.client import LLMClient
 from src.llm.config import Settings, load_settings
 from src.llm.cost_log import emit_log
-from src.llm.errors import ApiError
+from src.llm.errors import ApiError, LLMConfigError, TriageValidationError
 from src.routes.triage import router as triage_router
 
 
@@ -37,9 +38,15 @@ def create_app(
     log_sink: Callable[[dict[str, Any]], None] = emit_log,
 ) -> FastAPI:
     resolved_settings = settings if settings is not None else load_settings()
+    resolved_client = client
+    if resolved_client is None and resolved_settings.llm_enabled and not resolved_settings.llm_stub:
+        try:
+            resolved_client = LLMClient(resolved_settings)
+        except LLMConfigError:
+            resolved_client = None
     app = FastAPI(title="Support Triage API")
     app.state.settings = resolved_settings
-    app.state.llm_client = client
+    app.state.llm_client = resolved_client
     app.state.log_sink = log_sink
     app.include_router(triage_router)
 
@@ -53,6 +60,16 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
         return JSONResponse(status_code=400, content=_validation_error_body(exc))
+
+    @app.exception_handler(TriageValidationError)
+    async def handle_triage_validation_error(request: Request, exc: TriageValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": "invalid_model_output",
+                "message": "The model could not produce a valid triage result.",
+            },
+        )
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
