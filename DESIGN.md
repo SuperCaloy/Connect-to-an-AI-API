@@ -18,3 +18,12 @@
 - Eval runner refuses stub mode by design, so README scores can only come from real model calls. The 8 cases score only `category`; urgency and team remain recorded labels for future checks.
 - Live evidence is pending on 2026-12-16 because `.env` is absent and `LLM_API_KEY` is unset. README marks eval score and live cost arithmetic as pending; observed fallback and auth-error log lines are shown as real non-model-call examples only.
 - Public repository publication is pending explicit confirmation and tooling; no remote has been added.
+
+## 2026-12-17: Live evidence recorded
+
+- The pending live evidence was resolved after the user added `.env`: `py -3 -m src.llm.hello` returned `ready`.
+- Live eval on 2026-12-17 scored 8/8 (100.0%) on key field `category` with prompt version `triage-v1`.
+- Three live triage inputs returned valid five-field objects: a duplicate billing charge, a Safari export crash, and a prompt-injection attempt. The injection attempt was classified `other`, `normal`, `general`, confidence 0.4.
+- `openrouter/free` is a router, not a single model. Live calls were served by different free models (`liquid/lfm-3-1.7b:free`, `nvidia/nemotron-3.5-super-vl:free`, `recursive/flint-v1.1:free`, `z-ai/glm-5.3:free`, and others), so the cost log records the actual model per call while configuration stays `openrouter/free`.
+- Live kill-switch check with `.env` present returned the fallback with zero attempts. Wrong-key process env override returned 502 `llm_auth_failed` with one attempt and no retries, confirming env precedence over `.env`.
+- README now contains the real live response, eval score, cost log line, and 10,000 requests/day token arithmetic. Only public repository publication remains pending explicit confirmation.

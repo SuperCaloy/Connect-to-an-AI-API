@@ -6,9 +6,7 @@ A customer support team receives messages in a shared inbox. This small service 
 
 ## 2. Copy-pasteable valid curl and exact response
 
-### Stub-mode sample (not a live model reply)
-
-The exact response below was observed on 2026-12-16 with `LLM_STUB=1`, after setup below. No live model key was available when this README was written, so this is a stub-mode sample and must not be read as a live model reply.
+The exact response below is a live model reply observed on 2026-12-17, after setup below.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/triage \
@@ -19,7 +17,7 @@ curl -X POST http://127.0.0.1:8000/triage \
 Response (`200 OK`):
 
 ```json
-{"category":"other","urgency":"normal","suggested_team":"general","confidence":0.0,"reason":"Stub mode returned a fixed placeholder response."}
+{"category":"billing","urgency":"normal","suggested_team":"billing","confidence":0.96,"reason":"The customer reports a duplicate subscription charge and asks for a refund."}
 ```
 
 ## 3. Job card
@@ -46,7 +44,9 @@ When unsure it should: return category `other`, urgency `normal`, suggested_team
 
 ## 4. Provider and model
 
-Provider: `OpenRouter`. Model: `openrouter/free`.
+Provider: `OpenRouter`. Configured model: `openrouter/free`.
+
+`openrouter/free` is a free router, so OpenRouter may route each request to a different free model. The cost log records the actual model used, for example `nvidia/nemotron-3.5-super-vl:free`.
 
 Three environment variables swap providers:
 
@@ -58,27 +58,38 @@ Only those three values differ between a local model and a hosted one.
 
 ## 5. Eval result
 
-Status: pending a live eval run as of 2026-12-16. Prompt version: `triage-v1`.
+Run date: 2026-12-17. Prompt version: `triage-v1`.
 
-`evals/cases.json` holds 8 labelled cases covering easy billing, bug, and feature messages plus ambiguous, vague, nonsense, and prompt-injection messages. The score counts only the key field `category` and is refused in stub mode so a stub result can never be reported as a model score. No real score has been recorded yet because no `LLM_API_KEY` was available in `.env` when this README was written. Once a key is configured, run `python -m evals.run_evals` and paste the exact output here with the run date.
+Exact output from `python -m evals.run_evals`:
+
+```text
+Score: 8/8 (100.0%) on key field 'category' (prompt triage-v1)
+```
+
+`evals/cases.json` holds 8 labelled cases covering easy billing, bug, and feature messages plus ambiguous, vague, nonsense, and prompt-injection messages. The score counts only the key field `category` and is refused in stub mode so a stub result can never be reported as a model score.
 
 ## 6. Cost log line and daily estimate
 
-Status: pending a live successful model call as of 2026-12-16. Token counts below are not invented. Every `POST /triage` request prints one compact JSON line to stdout with `event`, `timestamp`, `prompt_version`, `model`, `input_tokens`, `output_tokens`, `duration_ms`, `attempts`, `repair_count`, and `outcome`.
-
-Real log lines observed on 2026-12-16 without a successful model call:
+Real log line from one successful live call on 2026-12-17:
 
 ```json
-{"event":"triage_call","timestamp":"2026-12-16T14:28:14.689565+00:00","prompt_version":"triage-v1","model":"openrouter/free","input_tokens":0,"output_tokens":0,"duration_ms":0,"attempts":0,"repair_count":0,"outcome":"fallback"}
+{"event":"triage_call","timestamp":"2026-12-17T03:07:09.787712+00:00","prompt_version":"triage-v1","model":"nvidia/nemotron-3.5-super-vl:free","input_tokens":651,"output_tokens":263,"duration_ms":2822,"attempts":1,"repair_count":0,"outcome":"ok"}
 ```
 
-That first line is the kill switch (`LLM_ENABLED=false`), with zero attempts. The second is a wrong-key check through the real client (`LLM_API_KEY=wrong` in the process environment), with one attempt and no retries:
+Every `POST /triage` request prints one compact JSON line to stdout with `event`, `timestamp`, `prompt_version`, `model`, `input_tokens`, `output_tokens`, `duration_ms`, `attempts`, `repair_count`, and `outcome`.
+
+For 10,000 requests/day at this call's token counts:
+
+- Input: 651 tokens/request x 10,000 = 6,510,000 input tokens/day.
+- Output: 263 tokens/request x 10,000 = 2,630,000 output tokens/day.
+- Total: 914 tokens/request x 10,000 = 9,140,000 tokens/day.
+- On `openrouter/free` the token price is $0, so the estimated cost is $0.00/day on the free router.
+
+A kill-switch check (`LLM_ENABLED=false`) produced this real line with zero attempts:
 
 ```json
-{"event":"triage_call","timestamp":"2026-12-16T14:28:30.971045+00:00","prompt_version":"triage-v1","model":"openrouter/free","input_tokens":0,"output_tokens":0,"duration_ms":498,"attempts":1,"repair_count":0,"outcome":"auth_error"}
+{"event":"triage_call","timestamp":"2026-12-17T03:07:58.290953+00:00","prompt_version":"triage-v1","model":"openrouter/free","input_tokens":0,"output_tokens":0,"duration_ms":0,"attempts":0,"repair_count":0,"outcome":"fallback"}
 ```
-
-Once a live call line is available, the 10,000 requests/day estimate is: `(input_tokens + output_tokens) tokens/request x 10,000 requests/day = total tokens/day`. On `openrouter/free` the token price is $0, so the cost is $0/day on the free router. The exact token arithmetic from a real call is pending that live call.
 
 ## 7. What I'd fix with another day
 
@@ -116,6 +127,7 @@ Blank text, text over 2000 characters, wrong types, and malformed JSON also retu
 - `LLM_ENABLED=false` is the kill switch. It returns the deterministic fallback below with zero model calls, even when `LLM_STUB=1`:
   `{"category":"other","urgency":"normal","suggested_team":"general","confidence":0.0,"reason":"Automatic triage is temporarily disabled."}`
 - Retry policy: SDK retries disabled with `max_retries=0`; own retries up to 3 on timeout, 429, and 5xx only, never on 400, 401, or 403. Retries use exponential backoff with jitter, and 429 honors a parseable `Retry-After` header. Timeout is explicit at 30 seconds.
+- Wrong-key check: with `LLM_API_KEY=wrong` in the process environment, one request returned `502 {"error":"llm_auth_failed","message":"The model provider rejected the API key."}` with `attempts: 1` and no retries.
 - Prompt injection: the system prompt comes only from `prompts/triage-v1.md`. Untrusted user text is JSON-encoded and sent only in the user message, never appended to the system prompt. Model output is parsed and validated before anything is returned, and raw model text is never included in an HTTP error response.
 - Repair and quarantine: one parse or validation failure triggers one repair call with the exact error. A second failure returns `422 {"error":"invalid_model_output","message":"The model could not produce a valid triage result."}` and appends one line to `logs/quarantine.jsonl`.
 
