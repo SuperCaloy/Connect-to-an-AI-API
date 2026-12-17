@@ -26,4 +26,10 @@
 - Three live triage inputs returned valid five-field objects: a duplicate billing charge, a Safari export crash, and a prompt-injection attempt. The injection attempt was classified `other`, `normal`, `general`, confidence 0.4.
 - `openrouter/free` is a router, not a single model. Live calls were served by different free models (`liquid/lfm-3-1.7b:free`, `nvidia/nemotron-3.5-super-vl:free`, `recursive/flint-v1.1:free`, `z-ai/glm-5.3:free`, and others), so the cost log records the actual model per call while configuration stays `openrouter/free`.
 - Live kill-switch check with `.env` present returned the fallback with zero attempts. Wrong-key process env override returned 502 `llm_auth_failed` with one attempt and no retries, confirming env precedence over `.env`.
-- README now contains the real live response, eval score, cost log line, and 10,000 requests/day token arithmetic. Only public repository publication remains pending explicit confirmation.
+- README now contains the real live response, eval score, cost log line, and 10,000 requests/day token arithmetic. Public repository publication was completed later on 2026-12-17; see below.
+
+## 2026-12-17: Public repository and main branch
+
+- Public repository: `https://github.com/SuperCaloy/Connect-to-an-AI-API`. The remote already had an initial README-only commit `67c0907` on `main`; the Stage 0 to 5 history was merged onto `main` as `bd4bd6f` and pushed.
+- GitHub API confirmed `main` is the default branch at `bd4bd6fd91553cc4807c4142bdaa980dc260f8b2`. Local `main` tracks `origin/main`.
+- Stale local and remote `master` branches still point at `fdaba47`; deletion is pending explicit confirmation.
